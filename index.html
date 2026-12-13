@@ -1276,6 +1276,12 @@
   const STORAGE_KEY_LOGS = "membership_scanner_logs_v1";
   const STORAGE_KEY_SETTINGS = "membership_scanner_settings_v1";
   const STORAGE_KEY_GIST = "membership_scanner_gist_v1";
+  const GIST_FILE_NAME = "membership_logs.json";
+
+  var gistConfig = { gistId: "", token: "", lastSyncedAt: 0, autoSyncAfterScan: false };
+  var gistSyncInFlight = false;
+  var gistPendingResync = false;
+  var gistAutoSyncDebounceTimer = null;
 
   let logs = [];
   let settings = {
@@ -3219,11 +3225,7 @@
     persistLogs();
   }
 
-  const GIST_FILE_NAME = "membership_logs.json";
-  let gistConfig = { gistId: "", token: "", lastSyncedAt: 0, autoSyncAfterScan: false };
-  let gistSyncInFlight = false;
-  let gistPendingResync = false;
-  let gistAutoSyncDebounceTimer = null;
+  // Gist state initialized at top of script
 
   function loadGistConfigUI() {
     try {
