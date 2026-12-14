@@ -955,16 +955,16 @@
 
     .item-dots-menu {
       display: none;
-      position: absolute;
-      right: 0;
-      top: 38px;
-      min-width: 158px;
+      position: fixed;
+      right: 24px;
+      top: 0;
+      min-width: 168px;
       background: #1e293b;
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 5px;
-      z-index: 50;
-      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+      padding: 6px;
+      z-index: 9500;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.75);
       flex-direction: column;
       gap: 4px;
     }
@@ -1245,83 +1245,6 @@
     </div>
   </div>
 
-  <div class="card">
-    <div class="card-title">
-      <span>Cooldown &amp; Duplicate Rules</span>
-      <span id="cooldown-summary" style="color:#60a5fa; font-size:0.75rem;">Active</span>
-    </div>
-
-    <div class="toggle-row" style="margin-top:0; padding-top:0; border-top:none; margin-bottom:10px;">
-      <div>
-        <div style="font-size:0.88rem; font-weight:600;">Enable Duplicate Cooldown</div>
-        <div style="font-size:0.75rem; color:var(--muted);">Flag if same ID scans within window</div>
-      </div>
-      <label class="switch">
-        <input type="checkbox" id="cooldown-enabled" checked onchange="saveSettings()" />
-        <span class="slider"></span>
-      </label>
-    </div>
-
-    <div class="setting-grid" id="cooldown-inputs">
-      <div>
-        <label class="setting-label" for="cooldown-preset">Preset Rule</label>
-        <select id="cooldown-preset" onchange="applyPreset()">
-          <option value="weekly">Same Calendar Week (Mon–Sun)</option>
-          <option value="hours">Custom Hours</option>
-          <option value="days">Custom Days</option>
-          <option value="minutes">Custom Minutes</option>
-          <option value="forever">Permanent (1x Only, No Repeat)</option>
-        </select>
-      </div>
-      <div id="custom-duration-wrap" style="display:none;">
-        <label class="setting-label" for="cooldown-value" id="cooldown-value-label">Duration</label>
-        <input type="number" id="cooldown-value" min="1" value="24" onchange="saveSettings()" />
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-title">
-      <span>GitHub Gist JSON Cloud Sync</span>
-      <span id="gist-sync-status" style="font-size:0.75rem; color:#94a3b8;">Not Configured</span>
-    </div>
-
-    <div style="font-size:0.76rem; color:var(--muted); margin-bottom:10px; line-height:1.4;">
-      Syncs text logs (IDs, timestamps, source, status — no photos) to a <code>membership_logs.json</code> file in your GitHub Gist. Credentials stay only in this browser's <code>localStorage</code>.
-    </div>
-
-    <div style="margin-bottom:8px;">
-      <label class="setting-label" for="gist-id-input">Gist ID (optional — leave blank &amp; tap Create Gist to auto-create)</label>
-      <input type="text" id="gist-id-input" placeholder="e.g. a1b2c3d4e5f67890abcdef1234567890" oninput="saveGistConfig()" onchange="saveGistConfig()" />
-    </div>
-
-    <div style="margin-bottom:10px;">
-      <label class="setting-label" for="gist-token-input">GitHub Personal Access Token (Gist scope)</label>
-      <div style="display:flex; gap:6px;">
-        <input type="password" id="gist-token-input" placeholder="ghp_... or github_pat_..." oninput="saveGistConfig()" onchange="saveGistConfig()" style="flex:1;" />
-        <button type="button" class="btn-secondary btn-sm" id="btn-toggle-token-vis" onclick="toggleGistTokenVisibility()" style="width:auto; white-space:nowrap;">Show</button>
-      </div>
-    </div>
-
-    <div class="toggle-row" style="margin-top:0; margin-bottom:10px; padding-top:8px;">
-      <div>
-        <div style="font-size:0.84rem; font-weight:600;">Auto-Sync After Scan (When Online)</div>
-        <div style="font-size:0.72rem; color:var(--muted);">Automatically pushes &amp; merges with Gist after logging a scan</div>
-      </div>
-      <label class="switch">
-        <input type="checkbox" id="gist-auto-sync-enabled" onchange="saveGistConfig()" />
-        <span class="slider"></span>
-      </label>
-    </div>
-
-    <div class="btn-row" style="margin-top:0;">
-      <button type="button" class="btn-primary btn-sm" id="btn-gist-sync-now" onclick="syncWithGitHubGist()">🔄 Sync Now</button>
-      <button type="button" class="btn-secondary btn-sm" id="btn-gist-create" onclick="createNewGitHubGist()">＋ Create Gist</button>
-    </div>
-
-    <div id="gist-sync-feedback" style="font-size:0.76rem; color:#94a3b8; margin-top:8px; min-height:18px; line-height:1.35;"></div>
-  </div>
-
   <!-- Saved History Card with Daily, Weekly & Total Views -->
   <div class="card">
     <div class="card-title">
@@ -1413,6 +1336,83 @@
     </div>
 
     <div class="history-list" id="history-list"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Cooldown &amp; Duplicate Rules</span>
+      <span id="cooldown-summary" style="color:#60a5fa; font-size:0.75rem;">Active</span>
+    </div>
+
+    <div class="toggle-row" style="margin-top:0; padding-top:0; border-top:none; margin-bottom:10px;">
+      <div>
+        <div style="font-size:0.88rem; font-weight:600;">Enable Duplicate Cooldown</div>
+        <div style="font-size:0.75rem; color:var(--muted);">Flag if same ID scans within window</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="cooldown-enabled" checked onchange="saveSettings()" />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="setting-grid" id="cooldown-inputs">
+      <div>
+        <label class="setting-label" for="cooldown-preset">Preset Rule</label>
+        <select id="cooldown-preset" onchange="applyPreset()">
+          <option value="weekly">Same Calendar Week (Mon–Sun)</option>
+          <option value="hours">Custom Hours</option>
+          <option value="days">Custom Days</option>
+          <option value="minutes">Custom Minutes</option>
+          <option value="forever">Permanent (1x Only, No Repeat)</option>
+        </select>
+      </div>
+      <div id="custom-duration-wrap" style="display:none;">
+        <label class="setting-label" for="cooldown-value" id="cooldown-value-label">Duration</label>
+        <input type="number" id="cooldown-value" min="1" value="24" onchange="saveSettings()" />
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>GitHub Gist JSON Cloud Sync</span>
+      <span id="gist-sync-status" style="font-size:0.75rem; color:#94a3b8;">Not Configured</span>
+    </div>
+
+    <div style="font-size:0.76rem; color:var(--muted); margin-bottom:10px; line-height:1.4;">
+      Syncs text logs (IDs, timestamps, source, status — no photos) to a <code>membership_logs.json</code> file in your GitHub Gist. Credentials stay only in this browser's <code>localStorage</code>.
+    </div>
+
+    <div style="margin-bottom:8px;">
+      <label class="setting-label" for="gist-id-input">Gist ID (optional — leave blank &amp; tap Create Gist to auto-create)</label>
+      <input type="text" id="gist-id-input" placeholder="e.g. a1b2c3d4e5f67890abcdef1234567890" oninput="saveGistConfig()" onchange="saveGistConfig()" />
+    </div>
+
+    <div style="margin-bottom:10px;">
+      <label class="setting-label" for="gist-token-input">GitHub Personal Access Token (Gist scope)</label>
+      <div style="display:flex; gap:6px;">
+        <input type="password" id="gist-token-input" placeholder="ghp_... or github_pat_..." oninput="saveGistConfig()" onchange="saveGistConfig()" style="flex:1;" />
+        <button type="button" class="btn-secondary btn-sm" id="btn-toggle-token-vis" onclick="toggleGistTokenVisibility()" style="width:auto; white-space:nowrap;">Show</button>
+      </div>
+    </div>
+
+    <div class="toggle-row" style="margin-top:0; margin-bottom:10px; padding-top:8px;">
+      <div>
+        <div style="font-size:0.84rem; font-weight:600;">Auto-Sync After Scan (When Online)</div>
+        <div style="font-size:0.72rem; color:var(--muted);">Automatically pushes &amp; merges with Gist after logging a scan</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="gist-auto-sync-enabled" onchange="saveGistConfig()" />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="btn-row" style="margin-top:0;">
+      <button type="button" class="btn-primary btn-sm" id="btn-gist-sync-now" onclick="syncWithGitHubGist()">🔄 Sync Now</button>
+      <button type="button" class="btn-secondary btn-sm" id="btn-gist-create" onclick="createNewGitHubGist()">＋ Create Gist</button>
+    </div>
+
+    <div id="gist-sync-feedback" style="font-size:0.76rem; color:#94a3b8; margin-top:8px; min-height:18px; line-height:1.35;"></div>
   </div>
 
   <div class="modal-overlay" id="scan-modal">
@@ -1594,6 +1594,10 @@
     if (dateInput) dateInput.value = selectedDateStr;
     loadGistConfigUI();
     renderHistory();
+    const histListEl = document.getElementById("history-list");
+    if (histListEl) {
+      histListEl.addEventListener("scroll", closeAllItemMenus, { passive: true });
+    }
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(function () {});
     }
@@ -3937,10 +3941,24 @@
   function toggleItemDotsMenu(event, uid) {
     if (event) event.stopPropagation();
     const target = document.getElementById("item-menu-" + uid);
+    const btn = event && event.currentTarget ? event.currentTarget : null;
     const wasOpen = target && target.classList.contains("open");
     closeAllItemMenus();
     if (target && !wasOpen) {
       target.classList.add("open");
+      if (btn && btn.getBoundingClientRect) {
+        const rect = btn.getBoundingClientRect();
+        const menuHeight = target.offsetHeight || 190;
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const rightPx = Math.max(12, window.innerWidth - rect.right);
+        target.style.right = rightPx + "px";
+        target.style.left = "auto";
+        if (spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12) {
+          target.style.top = Math.max(12, rect.top - menuHeight - 6) + "px";
+        } else {
+          target.style.top = Math.min(window.innerHeight - menuHeight - 12, rect.bottom + 6) + "px";
+        }
+      }
     }
   }
 
@@ -3959,6 +3977,10 @@
       closeAllItemMenus();
     }
   });
+
+  window.addEventListener("scroll", function () {
+    closeAllItemMenus();
+  }, { passive: true });
 
   function formatRelativeTimeAgo(ts) {
     const diffMs = Math.max(0, Date.now() - ts);
