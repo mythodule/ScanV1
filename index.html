@@ -876,6 +876,7 @@
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      position: relative;
     }
 
     .history-item.is-dup {
@@ -887,8 +888,8 @@
     }
 
     .h-thumb {
-      width: 46px;
-      height: 46px;
+      width: 48px;
+      height: 48px;
       border-radius: 8px;
       object-fit: cover;
       border: 1px solid var(--border);
@@ -896,27 +897,111 @@
       cursor: pointer;
     }
 
+    .h-code-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
     .h-code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-weight: 700;
       font-size: 0.92rem;
-      word-break: break-all;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
     }
 
     .h-sub {
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       color: var(--muted);
       margin-top: 3px;
+      line-height: 1.3;
     }
 
     .h-badge {
-      font-size: 0.67rem;
+      font-size: 0.65rem;
       font-weight: 700;
       padding: 2px 6px;
       border-radius: 6px;
       text-transform: uppercase;
-      margin-left: 5px;
       display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .item-menu-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .btn-dots {
+      background: var(--card-elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      font-size: 1.15rem;
+      font-weight: 800;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .item-dots-menu {
+      display: none;
+      position: absolute;
+      right: 0;
+      top: 38px;
+      min-width: 158px;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 5px;
+      z-index: 50;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .item-dots-menu.open {
+      display: flex;
+      animation: fadeIn 0.12s ease;
+    }
+
+    .item-dots-btn {
+      width: 100%;
+      background: transparent;
+      color: var(--text);
+      border: none;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      justify-content: flex-start;
+      text-align: left;
+      gap: 8px;
+    }
+
+    .item-dots-btn:hover, .item-dots-btn:active {
+      background: rgba(59, 130, 246, 0.16);
+    }
+
+    .item-dots-btn.danger {
+      color: #fca5a5;
+    }
+
+    .item-dots-btn.danger:hover, .item-dots-btn.danger:active {
+      background: var(--danger-bg);
+    }
+
+    .item-dots-btn.success {
+      color: #6ee7b7;
     }
 
     .h-badge.dup {
@@ -2165,13 +2250,10 @@
     try {
       const nowTs = Date.now();
       const invCanvas = buildInvertedScanCanvas(video, 1400);
-      const photoDataUrl = invCanvas ? invCanvas.toDataURL("image/jpeg", 0.85) : await captureCameraSnapshot("INVERTED_SCAN", nowTs);
+      const rawInvPhoto = invCanvas ? invCanvas.toDataURL("image/jpeg", 0.85) : null;
 
-      if (photoDataUrl) {
+      if (rawInvPhoto) {
         triggerShutterEffect();
-        if (settings.autoDownloadSnap) {
-          downloadDataUrlImage(photoDataUrl, "INVERTED_OCR", nowTs);
-        }
       }
 
       const detected = await detectFromInvertedCanvas(invCanvas);
@@ -2180,6 +2262,12 @@
         let cleanId = String(detected.id || "").trim().toUpperCase();
         if (/^[0-9]{6,18}$/.test(cleanId)) {
           cleanId = "ID" + cleanId;
+        }
+        const photoDataUrl = rawInvPhoto
+          ? await reStampPhotoCaption(rawInvPhoto, cleanId, nowTs)
+          : await captureCameraSnapshot(cleanId, nowTs);
+        if (photoDataUrl && settings.autoDownloadSnap) {
+          downloadDataUrlImage(photoDataUrl, cleanId, nowTs);
         }
         const check = checkCooldown(cleanId, nowTs);
         const entry = {
@@ -2211,16 +2299,20 @@
         showNextGuestModal(entry, check);
         scheduleAutoGistSyncAfterScan();
       } else {
-        // Still save the snapped inverted picture to history so no photo is lost
-        const fallbackId = "ID_INVERTED_" + String(nowTs).slice(-6);
+        // Save with clean numeric ID format (e.g. ID000419962) and open modal so user can inspect/edit ID immediately
+        const fallbackDigits = String(nowTs).slice(-9).padStart(9, "0");
+        const fallbackId = "ID" + fallbackDigits;
+        const stampedPhoto = photoDataUrl
+          ? await reStampPhotoCaption(photoDataUrl, fallbackId, nowTs)
+          : null;
         const entry = {
           uid: "log_" + nowTs + "_" + Math.random().toString(36).slice(2, 6),
           id: fallbackId,
           timestamp: nowTs,
-          source: "Inverted Snap (Manual Check)",
+          source: "Inverted Snap (Edit ID)",
           isDuplicate: false,
           cooldownCleared: false,
-          photoDataUrl: photoDataUrl
+          photoDataUrl: stampedPhoto || photoDataUrl
         };
         selectedDateStr = getLocalDateKey(nowTs);
         selectedWeekMondayTs = getMondayStartTs(nowTs);
@@ -2229,8 +2321,14 @@
 
         logs.unshift(entry);
         persistLogs();
+        const check = { isDuplicate: false, previousLog: null, remainingText: "" };
+        showStatusBanner(entry, check);
         playBeep(false);
-        openPhotoLightbox(photoDataUrl, "Inverted Snap — No ID Text/Barcode Read", nowTs);
+
+        scanPausedForModal = true;
+        if (statusLbl) statusLbl.textContent = "Paused (Tap Next Guest)";
+        showNextGuestModal(entry, check);
+        scheduleAutoGistSyncAfterScan();
       }
     } finally {
       isCapturingSharpPhoto = false;
@@ -3836,10 +3934,29 @@
     if (chev) chev.textContent = "▼";
   }
 
+  function toggleItemDotsMenu(event, uid) {
+    if (event) event.stopPropagation();
+    const target = document.getElementById("item-menu-" + uid);
+    const wasOpen = target && target.classList.contains("open");
+    closeAllItemMenus();
+    if (target && !wasOpen) {
+      target.classList.add("open");
+    }
+  }
+
+  function closeAllItemMenus() {
+    document.querySelectorAll(".item-dots-menu.open").forEach(function (el) {
+      el.classList.remove("open");
+    });
+  }
+
   document.addEventListener("click", function (e) {
     const wrap = document.getElementById("history-tools-dropdown-wrap");
     if (wrap && !wrap.contains(e.target)) {
       closeHistoryToolsDropdown();
+    }
+    if (!e.target.closest || !e.target.closest(".item-menu-wrap")) {
+      closeAllItemMenus();
     }
   });
 
@@ -4564,20 +4681,34 @@
           ? '<button type="button" class="btn-success btn-sm" onclick="removeCooldownForId(\'' + escapeHtml(item.id) + '\', \'' + item.uid + '\')">Clear CD</button>'
           : "";
 
+        const menuClearCdBtn = item.isDuplicate
+          ? '<button type="button" class="item-dots-btn success" onclick="closeAllItemMenus(); removeCooldownForId(\'' + escapeHtml(item.id) + '\', \'' + item.uid + '\')">✓ Clear Cooldown</button>'
+          : "";
+
+        const menuDelPicBtn = item.photoDataUrl
+          ? '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); deleteEntryPhoto(\'' + item.uid + '\')">🗑 Delete Photo</button>'
+          : "";
+
         return (
           dayHeaderHtml +
           '<div class="history-item ' + (item.isDuplicate ? "is-dup" : "is-ok") + '">' +
             photoThumb +
             '<div style="min-width:0; flex:1;">' +
-              '<div class="h-code">' + escapeHtml(item.id) + ' ' + statusBadge + '</div>' +
+              '<div class="h-code-row">' +
+                '<span class="h-code" title="' + escapeHtml(item.id) + '">' + escapeHtml(item.id) + '</span>' +
+                statusBadge +
+              '</div>' +
               '<div class="h-sub">' + formatDateTime(item.timestamp) + ' • ' + escapeHtml(item.source) + (item.photoDataUrl ? ' • Photo' : '') + '</div>' +
             '</div>' +
-            '<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">' +
-              '<button type="button" class="btn-secondary btn-sm" onclick="editHistoryEntryId(\'' + item.uid + '\')" title="Edit ID if OCR or barcode scanner read wrong">✏️ Edit</button>' +
-              '<button type="button" class="btn-primary btn-sm" onclick="openMemberJourneyModal(\'' + escapeHtml(item.id) + '\')" title="View scan count, last scan & activity journey">📊 History</button>' +
-              resetBtn +
-              (item.photoDataUrl ? '<button type="button" class="btn-secondary btn-sm" onclick="deleteEntryPhoto(\'' + item.uid + '\')" title="Delete Photo Only">🗑 Pic</button>' : '') +
-              '<button type="button" class="btn-secondary btn-sm" onclick="deleteLog(\'' + item.uid + '\')" title="Delete Entry">✕</button>' +
+            '<div class="item-menu-wrap" onclick="event.stopPropagation()">' +
+              '<button type="button" class="btn-dots" onclick="toggleItemDotsMenu(event, \'' + item.uid + '\')" aria-label="Row actions" title="More actions">⋮</button>' +
+              '<div class="item-dots-menu" id="item-menu-' + item.uid + '">' +
+                '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); editHistoryEntryId(\'' + item.uid + '\')">✏️ Edit ID</button>' +
+                '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); openMemberJourneyModal(\'' + escapeHtml(item.id) + '\')">📊 History</button>' +
+                menuClearCdBtn +
+                menuDelPicBtn +
+                '<button type="button" class="item-dots-btn danger" onclick="closeAllItemMenus(); deleteLog(\'' + item.uid + '\')">✕ Delete Entry</button>' +
+              '</div>' +
             '</div>' +
           '</div>'
         );
