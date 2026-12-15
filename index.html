@@ -1156,7 +1156,7 @@
 
   <header>
     <h1>Membership ID Log</h1>
-    <span class="badge-permanent">Local Storage Saved</span>
+    <span class="badge-permanent">IndexedDB + Local Saved</span>
   </header>
 
   <div id="status-box" class="status-box">
@@ -1546,6 +1546,161 @@
   const STORAGE_KEY_GIST = "membership_scanner_gist_v1";
   const STORAGE_KEY_TOMBSTONES = "membership_scanner_deleted_tombstones_v1";
   const GIST_FILE_NAME = "membership_logs.json";
+  const PHOTO_IDB_NAME = "membership_scanner_photos_db_v1";
+  const PHOTO_IDB_STORE = "photos";
+
+  let photoDbPromise = null;
+
+  function openPhotoDatabase() {
+    if (photoDbPromise) return photoDbPromise;
+    if (typeof indexedDB === "undefined") {
+      return Promise.resolve(null);
+    }
+    photoDbPromise = new Promise(function (resolve) {
+      try {
+        const req = indexedDB.open(PHOTO_IDB_NAME, 1);
+        req.onupgradeneeded = function (e) {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(PHOTO_IDB_STORE)) {
+            db.createObjectStore(PHOTO_IDB_STORE, { keyPath: "uid" });
+          }
+        };
+        req.onsuccess = function (e) {
+          const db = e.target.result;
+          db.onversionchange = function () {
+            try { db.close(); } catch (err) {}
+            photoDbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = function () {
+          photoDbPromise = null;
+          resolve(null);
+        };
+      } catch (err) {
+        photoDbPromise = null;
+        resolve(null);
+      }
+    });
+    return photoDbPromise;
+  }
+
+  async function idbPutPhoto(uid, photoDataUrl) {
+    if (!uid || !photoDataUrl) return false;
+    const db = await openPhotoDatabase();
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(PHOTO_IDB_STORE, "readwrite");
+        const store = tx.objectStore(PHOTO_IDB_STORE);
+        store.put({ uid: String(uid), photoDataUrl: photoDataUrl, updatedAt: Date.now() });
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { resolve(false); };
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function idbDeletePhotos(uids) {
+    const list = (uids || []).filter(Boolean).map(String);
+    if (!list.length) return;
+    const db = await openPhotoDatabase();
+    if (!db) return;
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(PHOTO_IDB_STORE, "readwrite");
+        const store = tx.objectStore(PHOTO_IDB_STORE);
+        list.forEach(function (uid) {
+          store.delete(uid);
+        });
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch (e) {
+        resolve();
+      }
+    });
+  }
+
+  async function idbClearAllPhotos() {
+    const db = await openPhotoDatabase();
+    if (!db) return;
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(PHOTO_IDB_STORE, "readwrite");
+        tx.objectStore(PHOTO_IDB_STORE).clear();
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch (e) {
+        resolve();
+      }
+    });
+  }
+
+  async function idbLoadAllPhotosMap() {
+    const db = await openPhotoDatabase();
+    if (!db) return {};
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(PHOTO_IDB_STORE, "readonly");
+        const store = tx.objectStore(PHOTO_IDB_STORE);
+        const req = store.getAll();
+        req.onsuccess = function () {
+          const rows = req.result || [];
+          const map = {};
+          for (let i = 0; i < rows.length; i++) {
+            if (rows[i] && rows[i].uid && rows[i].photoDataUrl) {
+              map[rows[i].uid] = rows[i].photoDataUrl;
+            }
+          }
+          resolve(map);
+        };
+        req.onerror = function () { resolve({}); };
+      } catch (e) {
+        resolve({});
+      }
+    });
+  }
+
+  async function hydratePhotosFromIndexedDB() {
+    const photoMap = await idbLoadAllPhotosMap();
+    const validUids = new Set();
+    let changed = false;
+
+    for (let i = 0; i < logs.length; i++) {
+      const item = logs[i];
+      if (!item || !item.uid) continue;
+      validUids.add(item.uid);
+      if (item.photoDataUrl) {
+        // Legacy photo still in localStorage -> migrate into IndexedDB
+        await idbPutPhoto(item.uid, item.photoDataUrl);
+        item.hasPhoto = true;
+        changed = true;
+      } else if (photoMap[item.uid]) {
+        item.photoDataUrl = photoMap[item.uid];
+        if (!item.hasPhoto) {
+          item.hasPhoto = true;
+          changed = true;
+        }
+      } else if (item.hasPhoto) {
+        item.hasPhoto = false;
+        changed = true;
+      }
+    }
+
+    // Clean up any orphaned photos in IndexedDB whose logs were already deleted
+    const orphanUids = Object.keys(photoMap).filter(function (uid) {
+      return !validUids.has(uid);
+    });
+    if (orphanUids.length) {
+      await idbDeletePhotos(orphanUids);
+    }
+
+    if (changed) {
+      persistLogsMetadataOnly();
+    }
+    renderHistory();
+  }
 
   var gistConfig = { gistId: "", token: "", lastSyncedAt: 0, autoSyncAfterScan: false };
   var deletedTombstones = {}; // key -> deletedAtTs
@@ -1594,6 +1749,7 @@
     if (dateInput) dateInput.value = selectedDateStr;
     loadGistConfigUI();
     renderHistory();
+    hydratePhotosFromIndexedDB();
     const histListEl = document.getElementById("history-list");
     if (histListEl) {
       histListEl.addEventListener("scroll", closeAllItemMenus, { passive: true });
@@ -1795,25 +1951,33 @@
     return Boolean((uidKey && deletedTombstones[uidKey]) || (legacyKey && deletedTombstones[legacyKey]));
   }
 
-  function persistLogs() {
-    try {
-      localStorage.setItem(STORAGE_KEY_LOGS, JSON.stringify(logs));
-    } catch (e) {
-      let trimmed = false;
-      for (let i = logs.length - 1; i >= 0; i--) {
-        if (logs[i].photoDataUrl) {
-          delete logs[i].photoDataUrl;
-          trimmed = true;
-          try {
-            localStorage.setItem(STORAGE_KEY_LOGS, JSON.stringify(logs));
-            break;
-          } catch (innerErr) {}
-        }
+  function buildLightweightLogsForLocalStorage() {
+    return logs.map(function (item) {
+      const copy = Object.assign({}, item);
+      if (copy.photoDataUrl) {
+        copy.hasPhoto = true;
+        delete copy.photoDataUrl;
       }
-      if (!trimmed) {
-        alert("Phone browser storage is full. Export CSV/JSON and clear old history.");
+      return copy;
+    });
+  }
+
+  function persistLogsMetadataOnly() {
+    try {
+      localStorage.setItem(STORAGE_KEY_LOGS, JSON.stringify(buildLightweightLogsForLocalStorage()));
+    } catch (e) {
+      alert("Phone browser metadata storage is full. Export CSV/JSON and clear old text history.");
+    }
+  }
+
+  function persistLogs() {
+    for (let i = 0; i < logs.length; i++) {
+      if (logs[i] && logs[i].uid && logs[i].photoDataUrl) {
+        logs[i].hasPhoto = true;
+        idbPutPhoto(logs[i].uid, logs[i].photoDataUrl);
       }
     }
+    persistLogsMetadataOnly();
     renderHistory();
   }
 
@@ -3285,8 +3449,10 @@
 
   function deleteEntryPhoto(uid) {
     const item = logs.find(function (l) { return l.uid === uid; });
-    if (!item || !item.photoDataUrl) return;
+    if (!item || (!item.photoDataUrl && !item.hasPhoto)) return;
     delete item.photoDataUrl;
+    item.hasPhoto = false;
+    idbDeletePhotos([uid]);
     persistLogs();
   }
 
@@ -3299,6 +3465,7 @@
     });
     if (removed.length) {
       recordDeletedEntries(removed);
+      idbDeletePhotos(removed.map(function (r) { return r.uid; }));
     }
     persistLogs();
     scheduleAutoGistSyncAfterScan();
@@ -3309,6 +3476,7 @@
     if (confirm("Delete all saved Membership ID logs and captured photos from this phone?")) {
       recordDeletedEntries(logs);
       logs = [];
+      idbClearAllPhotos();
       persistLogs();
       document.getElementById("status-box").style.display = "none";
       document.getElementById("bulk-summary").style.display = "none";
@@ -4203,7 +4371,9 @@
       if (item.photoDataUrl) {
         delete item.photoDataUrl;
       }
+      item.hasPhoto = false;
     });
+    idbClearAllPhotos();
     persistLogs();
   }
 
@@ -4413,9 +4583,17 @@
 
     // Remove any local entries that were marked deleted in tombstones
     const beforeLen = logs.length;
+    const purgedUids = [];
     logs = logs.filter(function (localItem) {
-      return !isEntryTombstoned(localItem);
+      if (isEntryTombstoned(localItem)) {
+        if (localItem.uid) purgedUids.push(localItem.uid);
+        return false;
+      }
+      return true;
     });
+    if (purgedUids.length) {
+      idbDeletePhotos(purgedUids);
+    }
     const purgedLocalCount = beforeLen - logs.length;
 
     const byKey = new Map();
@@ -4824,6 +5002,7 @@
 
     const targetUids = new Set(targets.map(function (item) { return item.uid; }));
     recordDeletedEntries(targets);
+    idbDeletePhotos(Array.from(targetUids));
     logs = logs.filter(function (item) { return !targetUids.has(item.uid); });
     persistLogs();
     scheduleAutoGistSyncAfterScan();
