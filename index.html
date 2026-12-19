@@ -1525,8 +1525,57 @@
       </div>
       <div class="journey-timeline" id="mj-timeline-list"></div>
 
-      <div style="margin-top:12px; display:flex; justify-content:flex-end;">
-        <button type="button" class="btn-primary btn-sm" onclick="closeMemberJourneyModal()" style="width:100%;">Done</button>
+      <div style="margin-top:12px; display:flex; gap:8px;">
+        <button type="button" class="btn-secondary btn-sm" onclick="openMemberCooldownModal(document.getElementById('mj-member-id').textContent)" style="flex:1;">⏱ Edit / Add Cooldown</button>
+        <button type="button" class="btn-primary btn-sm" onclick="closeMemberJourneyModal()" style="flex:1;">Done</button>
+      </div>
+    </div>
+  </div>
+
+
+  <div class="modal-overlay" id="member-cooldown-modal" onclick="closeMemberCooldownModal()">
+    <div class="modal-card" style="max-width:420px; border-color:var(--warning); text-align:left;" onclick="event.stopPropagation()">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <div>
+          <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.05em; color:#fcd34d; font-weight:800;">Member Cooldown Rule</div>
+          <div style="font-size:1.12rem; font-weight:800; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; color:#fff;" id="mc-member-id">ID000000</div>
+        </div>
+        <button type="button" class="btn-secondary btn-sm" onclick="closeMemberCooldownModal()">✕</button>
+      </div>
+
+      <div id="mc-current-status" style="font-size:0.8rem; color:#cbd5e1; background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:9px 10px; margin-bottom:10px; line-height:1.4;">
+        Checking current cooldown status...
+      </div>
+
+      <div style="margin-bottom:8px;">
+        <label class="setting-label" for="mc-rule-mode">Cooldown Mode for This ID</label>
+        <select id="mc-rule-mode" onchange="onMemberCooldownModeChange()">
+          <option value="custom_minutes">Add / Set Cooldown — Minutes</option>
+          <option value="custom_hours">Add / Set Cooldown — Hours</option>
+          <option value="custom_days">Add / Set Cooldown — Days</option>
+          <option value="weekly">Same Calendar Week (Mon–Sun)</option>
+          <option value="forever">Permanent Lock (1x Only, No Repeat)</option>
+          <option value="none">No Cooldown (Always Allow)</option>
+          <option value="default">Use Global Default Rule</option>
+        </select>
+      </div>
+
+      <div id="mc-duration-wrap" style="margin-bottom:10px;">
+        <label class="setting-label" for="mc-duration-value" id="mc-duration-label">Duration</label>
+        <input type="number" id="mc-duration-value" min="1" value="24" />
+      </div>
+
+      <div id="mc-from-wrap" style="margin-bottom:10px;">
+        <label class="setting-label" for="mc-from-base">Count From</label>
+        <select id="mc-from-base">
+          <option value="now">Starting Now (add fresh cooldown)</option>
+          <option value="last_scan">Last Scan Timestamp</option>
+        </select>
+      </div>
+
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button type="button" class="btn-primary btn-sm" onclick="saveMemberCooldownFromModal()" style="flex:1; padding:10px 12px;">💾 Save Cooldown</button>
+        <button type="button" class="btn-danger btn-sm" onclick="removeMemberCooldownFromModal()" style="padding:10px 12px;">Remove Override</button>
       </div>
     </div>
   </div>
@@ -1545,6 +1594,7 @@
   const STORAGE_KEY_SETTINGS = "membership_scanner_settings_v1";
   const STORAGE_KEY_GIST = "membership_scanner_gist_v1";
   const STORAGE_KEY_TOMBSTONES = "membership_scanner_deleted_tombstones_v1";
+  const STORAGE_KEY_MEMBER_COOLDOWNS = "membership_scanner_member_cooldowns_v1";
   const GIST_FILE_NAME = "membership_logs.json";
   const PHOTO_IDB_NAME = "membership_scanner_photos_db_v1";
   const PHOTO_IDB_STORE = "photos";
@@ -1704,6 +1754,7 @@
 
   var gistConfig = { gistId: "", token: "", lastSyncedAt: 0, autoSyncAfterScan: false };
   var deletedTombstones = {}; // key -> deletedAtTs
+  var memberCooldowns = {}; // UPPERCASE_ID -> { mode, value, setAt, expiresAt, updatedAt }
   var gistSyncInFlight = false;
   var gistPendingResync = false;
   var gistAutoSyncDebounceTimer = null;
@@ -1902,6 +1953,18 @@
     } catch (e) {
       deletedTombstones = {};
     }
+
+    try {
+      const rawMemberCd = localStorage.getItem(STORAGE_KEY_MEMBER_COOLDOWNS);
+      if (rawMemberCd) {
+        const parsedMc = JSON.parse(rawMemberCd);
+        if (parsedMc && typeof parsedMc === "object") {
+          memberCooldowns = parsedMc;
+        }
+      }
+    } catch (e) {
+      memberCooldowns = {};
+    }
   }
 
   function buildEntrySyncKey(item) {
@@ -2046,11 +2109,227 @@
     return date.getUTCFullYear() + "-W" + String(weekNo).padStart(2, "0");
   }
 
+  function persistMemberCooldowns() {
+    try {
+      localStorage.setItem(STORAGE_KEY_MEMBER_COOLDOWNS, JSON.stringify(memberCooldowns));
+    } catch (e) {}
+  }
+
+  function getMemberCooldownOverride(memberId) {
+    const key = String(memberId || "").trim().toUpperCase();
+    if (!key || !memberCooldowns) return null;
+    return memberCooldowns[key] || null;
+  }
+
+  function formatRemainingDuration(remMs) {
+    if (remMs <= 0) return "0 min";
+    const mins = Math.ceil(remMs / 60000);
+    if (mins < 60) return mins + " min(s)";
+    const hrs = remMs / 3600000;
+    if (hrs < 48) return hrs.toFixed(1) + " hr(s)";
+    return (hrs / 24).toFixed(1) + " day(s)";
+  }
+
+  function getActiveMemberCooldownBadge(memberId) {
+    const ov = getMemberCooldownOverride(memberId);
+    if (!ov) return "";
+    const now = Date.now();
+    if (ov.mode === "none") {
+      return '<span class="h-badge ok" title="Custom rule: No cooldown">No CD</span>';
+    }
+    if (ov.mode === "forever") {
+      return '<span class="h-badge dup" title="Custom rule: Permanent lock">Locked</span>';
+    }
+    if (ov.mode === "weekly") {
+      return '<span class="h-badge" style="background:rgba(245,158,11,0.18); color:#fcd34d;" title="Custom rule: Same calendar week">Weekly CD</span>';
+    }
+    if (ov.expiresAt && ov.expiresAt > now) {
+      return '<span class="h-badge" style="background:rgba(245,158,11,0.18); color:#fcd34d;" title="Custom cooldown active">CD ' + formatRemainingDuration(ov.expiresAt - now) + '</span>';
+    }
+    return "";
+  }
+
+  function evaluateCustomCooldownRule(ov, memberId, targetTs, previousLog) {
+    if (!ov) return null;
+    if (ov.mode === "none") {
+      return { isDuplicate: false, previousLog: previousLog || null, remainingText: "Custom rule: Cooldown disabled for this ID." };
+    }
+    if (ov.mode === "forever") {
+      return { isDuplicate: true, previousLog: previousLog || null, remainingText: "Custom rule: Permanent lock (1x only) for this ID." };
+    }
+    if (ov.mode === "weekly") {
+      if (previousLog && getWeekKey(targetTs) === getWeekKey(previousLog.timestamp)) {
+        return { isDuplicate: true, previousLog: previousLog, remainingText: "Custom rule: Already scanned in week " + getWeekKey(targetTs) + "." };
+      }
+      return { isDuplicate: false, previousLog: previousLog || null, remainingText: "" };
+    }
+    if (ov.expiresAt && targetTs < ov.expiresAt) {
+      return {
+        isDuplicate: true,
+        previousLog: previousLog || null,
+        remainingText: "Custom cooldown active: " + formatRemainingDuration(ov.expiresAt - targetTs) + " remaining."
+      };
+    }
+    return { isDuplicate: false, previousLog: previousLog || null, remainingText: "" };
+  }
+
+  var activeMemberCooldownId = "";
+
+  function openMemberCooldownModal(memberId) {
+    const key = String(memberId || "").trim().toUpperCase();
+    if (!key) return;
+    activeMemberCooldownId = key;
+
+    document.getElementById("mc-member-id").textContent = key;
+
+    const latestLog = logs.find(function (l) {
+      return String(l.id || "").toUpperCase() === key;
+    }) || null;
+
+    const ov = getMemberCooldownOverride(key);
+    const statusEl = document.getElementById("mc-current-status");
+    const modeEl = document.getElementById("mc-rule-mode");
+    const valEl = document.getElementById("mc-duration-value");
+    const fromEl = document.getElementById("mc-from-base");
+
+    if (ov) {
+      modeEl.value = ov.mode || "custom_hours";
+      if (ov.value) valEl.value = ov.value;
+      if (ov.mode === "none") {
+        statusEl.innerHTML = 'Current Override: <b style="color:#34d399;">No Cooldown (Always Allowed)</b>';
+      } else if (ov.mode === "forever") {
+        statusEl.innerHTML = 'Current Override: <b style="color:#f87171;">Permanent Lock (1x Only)</b>';
+      } else if (ov.mode === "weekly") {
+        statusEl.innerHTML = 'Current Override: <b style="color:#fcd34d;">Same Calendar Week (Mon–Sun)</b>';
+      } else if (ov.expiresAt && ov.expiresAt > Date.now()) {
+        statusEl.innerHTML = 'Current Override: <b style="color:#fcd34d;">Cooldown Active</b> (' + formatRemainingDuration(ov.expiresAt - Date.now()) + ' remaining, until ' + formatDateTime(ov.expiresAt) + ')';
+      } else {
+        statusEl.innerHTML = 'Current Override: <b style="color:#94a3b8;">Expired</b>' + (ov.expiresAt ? ' (ended ' + formatDateTime(ov.expiresAt) + ')' : '');
+      }
+    } else {
+      modeEl.value = settings.preset === "forever"
+        ? "forever"
+        : settings.preset === "weekly"
+        ? "weekly"
+        : settings.preset === "minutes"
+        ? "custom_minutes"
+        : settings.preset === "days"
+        ? "custom_days"
+        : "custom_hours";
+      valEl.value = settings.value || 24;
+      statusEl.innerHTML =
+        'Current Rule: <b>Global Default</b>' +
+        (latestLog ? ' • Last scanned ' + formatDateTime(latestLog.timestamp) : '');
+    }
+
+    if (fromEl) fromEl.value = latestLog ? "now" : "now";
+    onMemberCooldownModeChange();
+    document.getElementById("member-cooldown-modal").classList.add("show");
+  }
+
+  function closeMemberCooldownModal() {
+    document.getElementById("member-cooldown-modal").classList.remove("show");
+    activeMemberCooldownId = "";
+  }
+
+  function onMemberCooldownModeChange() {
+    const mode = document.getElementById("mc-rule-mode").value;
+    const durWrap = document.getElementById("mc-duration-wrap");
+    const fromWrap = document.getElementById("mc-from-wrap");
+    const lbl = document.getElementById("mc-duration-label");
+    const isCustomDur = mode === "custom_minutes" || mode === "custom_hours" || mode === "custom_days";
+
+    if (durWrap) durWrap.style.display = isCustomDur ? "block" : "none";
+    if (fromWrap) fromWrap.style.display = isCustomDur ? "block" : "none";
+    if (lbl) {
+      if (mode === "custom_minutes") lbl.textContent = "Duration (Minutes)";
+      else if (mode === "custom_hours") lbl.textContent = "Duration (Hours)";
+      else if (mode === "custom_days") lbl.textContent = "Duration (Days)";
+    }
+  }
+
+  function saveMemberCooldownFromModal() {
+    if (!activeMemberCooldownId) return;
+    const key = activeMemberCooldownId;
+    const mode = document.getElementById("mc-rule-mode").value;
+
+    if (mode === "default") {
+      delete memberCooldowns[key];
+      persistMemberCooldowns();
+      persistLogs();
+      closeMemberCooldownModal();
+      return;
+    }
+
+    const now = Date.now();
+    const record = { mode: mode, updatedAt: now };
+
+    if (mode === "custom_minutes" || mode === "custom_hours" || mode === "custom_days") {
+      const rawVal = parseInt(document.getElementById("mc-duration-value").value, 10);
+      const val = isNaN(rawVal) || rawVal < 1 ? 1 : rawVal;
+      const fromBase = document.getElementById("mc-from-base").value;
+      let baseTs = now;
+      if (fromBase === "last_scan") {
+        const latestLog = logs.find(function (l) {
+          return String(l.id || "").toUpperCase() === key;
+        });
+        if (latestLog) baseTs = latestLog.timestamp;
+      }
+      const mult =
+        mode === "custom_minutes"
+          ? 60 * 1000
+          : mode === "custom_hours"
+          ? 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000;
+      record.value = val;
+      record.setAt = baseTs;
+      record.expiresAt = baseTs + val * mult;
+    }
+
+    memberCooldowns[key] = record;
+    persistMemberCooldowns();
+
+    // If user explicitly set a cooldown, ensure logs aren't stuck in cooldownCleared
+    if (mode !== "none") {
+      logs.forEach(function (item) {
+        if (String(item.id || "").toUpperCase() === key) {
+          item.cooldownCleared = false;
+        }
+      });
+    } else {
+      logs.forEach(function (item) {
+        if (String(item.id || "").toUpperCase() === key) {
+          item.cooldownCleared = true;
+        }
+      });
+    }
+
+    persistLogs();
+    scheduleAutoGistSyncAfterScan();
+    closeMemberCooldownModal();
+  }
+
+  function removeMemberCooldownFromModal() {
+    if (!activeMemberCooldownId) return;
+    delete memberCooldowns[activeMemberCooldownId];
+    persistMemberCooldowns();
+    persistLogs();
+    closeMemberCooldownModal();
+  }
+
   function checkCooldown(memberId, nowTs) {
+    const matchingAll = logs.filter(function (item) {
+      return item.id.toLowerCase() === memberId.toLowerCase();
+    });
+    const customOv = getMemberCooldownOverride(memberId);
+    if (customOv) {
+      return evaluateCustomCooldownRule(customOv, memberId, nowTs, matchingAll[0] || null);
+    }
+
     if (!settings.enabled) return { isDuplicate: false, previousLog: null, remainingText: "" };
 
-    const matching = logs.filter(function (item) {
-      return item.id.toLowerCase() === memberId.toLowerCase() && !item.cooldownCleared;
+    const matching = matchingAll.filter(function (item) {
+      return !item.cooldownCleared;
     });
 
     if (matching.length === 0) {
@@ -4897,6 +5176,7 @@
               '<div class="h-code-row">' +
                 '<span class="h-code" title="' + escapeHtml(item.id) + '">' + escapeHtml(item.id) + '</span>' +
                 statusBadge +
+                getActiveMemberCooldownBadge(item.id) +
               '</div>' +
               '<div class="h-sub">' + formatDateTime(item.timestamp) + ' • ' + escapeHtml(item.source) + (item.photoDataUrl ? ' • Photo' : '') + '</div>' +
             '</div>' +
@@ -4904,6 +5184,7 @@
               '<button type="button" class="btn-dots" onclick="toggleItemDotsMenu(event, \'' + item.uid + '\')" aria-label="Row actions" title="More actions">⋮</button>' +
               '<div class="item-dots-menu" id="item-menu-' + item.uid + '">' +
                 '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); editHistoryEntryId(\'' + item.uid + '\')">✏️ Edit ID</button>' +
+                '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); openMemberCooldownModal(\'' + escapeHtml(item.id) + '\')">⏱ Edit Cooldown</button>' +
                 '<button type="button" class="item-dots-btn" onclick="closeAllItemMenus(); openMemberJourneyModal(\'' + escapeHtml(item.id) + '\')">📊 History</button>' +
                 menuClearCdBtn +
                 menuDelPicBtn +
