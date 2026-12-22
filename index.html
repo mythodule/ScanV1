@@ -1324,6 +1324,7 @@
       </button>
       <div class="tools-dropdown-menu" id="history-tools-menu" onclick="event.stopPropagation()">
         <button type="button" class="btn-secondary dropdown-item-btn" id="btn-export-csv" onclick="closeHistoryToolsDropdown(); exportCSV()">📄 Export Daily CSV</button>
+        <button type="button" class="btn-secondary dropdown-item-btn" id="btn-import-csv" onclick="closeHistoryToolsDropdown(); triggerCsvImport()" title="Import scan logs from a CSV file">📥 Import CSV</button>
         <button type="button" class="btn-primary dropdown-item-btn" id="btn-export-zip" onclick="closeHistoryToolsDropdown(); exportPhotosZIP()">🗜️ ZIP Daily Photos (0)</button>
         <button type="button" class="btn-secondary dropdown-item-btn" onclick="closeHistoryToolsDropdown(); exportJSONBackup()">💾 Backup Full JSON</button>
         <div class="dropdown-divider"></div>
@@ -1333,6 +1334,7 @@
         <button type="button" class="btn-danger dropdown-item-btn" id="btn-clear-scoped" onclick="handleScopedClearClick()">🔒 Clear Selected View (0)</button>
         <button type="button" class="btn-danger dropdown-item-btn" id="btn-delete-all-pic" onclick="handleDeleteAllPicClick()">🔒 Tap Twice to Delete All Pic</button>
       </div>
+      <input type="file" id="csv-import-input" class="offscreen-file-input" accept=".csv,text/csv,text/comma-separated-values,application/csv,application/vnd.ms-excel" onchange="handleCsvImportFile(event)" />
     </div>
 
     <div class="history-list" id="history-list"></div>
@@ -5386,6 +5388,192 @@
     logs = logs.filter(function (item) { return !targetUids.has(item.uid); });
     persistLogs();
     scheduleAutoGistSyncAfterScan();
+  }
+
+  function triggerCsvImport() {
+    const input = document.getElementById("csv-import-input");
+    if (!input) return;
+    input.value = "";
+    input.click();
+  }
+
+  function readTextFromFile(file) {
+    function viaReader() {
+      return new Promise(function (resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || "")); };
+        reader.onerror = function () { reject(reader.error || new Error("File read failed")); };
+        reader.readAsText(file, "UTF-8");
+      });
+    }
+    return typeof file.text === "function" ? file.text().catch(viaReader) : viaReader();
+  }
+
+  function normalizeCsvHeader(h) {
+    return String(h || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function findCsvColumnIndex(headers, candidates) {
+    return headers.findIndex(function (h) { return candidates.indexOf(h) !== -1; });
+  }
+
+  function cleanCsvId(val) {
+    let s = String(val || "").trim().replace(/^="(.*)"$/, "$1");
+    // Quotes, backslashes and angle brackets are unsafe inside the history list's inline handlers
+    s = s.toUpperCase().replace(/[\s'"`\\<>]/g, "");
+    return /^\d{6,18}$/.test(s) ? "ID" + s : s;
+  }
+
+  function parseCsvText(rawText) {
+    const text = String(rawText || "").replace(/^\uFEFF/, "");
+    const counts = { ",": 0, ";": 0, "\t": 0 };
+    let inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '"') inQ = !inQ;
+      else if (!inQ && (c === "\n" || c === "\r")) break;
+      else if (!inQ && counts[c] !== undefined) counts[c]++;
+    }
+    const delim = Object.keys(counts).reduce(function (best, d) { return counts[d] > counts[best] ? d : best; }, ",");
+    const rows = [];
+    let row = [], cell = "";
+    inQ = false;
+    function endRow() {
+      row.push(cell);
+      if (row.some(function (v) { return v.trim() !== ""; })) rows.push(row);
+      row = [];
+      cell = "";
+    }
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (inQ) {
+        if (c !== '"') cell += c;
+        else if (text[i + 1] === '"') { cell += '"'; i++; }
+        else inQ = false;
+      } else if (c === '"' && cell === "") inQ = true;
+      else if (c === delim) { row.push(cell); cell = ""; }
+      else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        endRow();
+      } else cell += c;
+    }
+    endRow();
+    return rows;
+  }
+
+  function parseNumericEpochMs(raw) {
+    const s = String(raw || "").trim();
+    if (/^\d{10}$/.test(s)) return Number(s) * 1000;
+    if (/^\d{13}$/.test(s)) return Number(s);
+    return 0;
+  }
+
+  function parseCsvTimestamp(isoRaw, dtRaw, fallbackIndex) {
+    function build(y, mo, d, h, mi, s, ampm) {
+      let hour = Number(h || 0);
+      if (ampm) hour = (hour % 12) + (/p/i.test(ampm) ? 12 : 0);
+      const dt = new Date(y, mo - 1, d, hour, Number(mi || 0), Number(s || 0));
+      return dt.getMonth() === mo - 1 && dt.getDate() === d ? dt.getTime() : 0;
+    }
+    const time = "(?:[,\\sT]+(\\d{1,2})[:.](\\d{2})(?:[:.](\\d{2}))?\\s*([AaPp][Mm])?)?$";
+    const values = [isoRaw, dtRaw];
+    for (let i = 0; i < values.length; i++) {
+      const s = String(values[i] || "").trim();
+      if (!s) continue;
+      let ts = parseNumericEpochMs(s);
+      let m;
+      if (!ts && (m = s.match(new RegExp("^(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})" + time)))) {
+        let d = Number(m[1]), mo = Number(m[2]);
+        if (mo > 12) { const t = d; d = mo; mo = t; }
+        ts = build(Number(m[3]), mo, d, m[4], m[5], m[6], m[7]);
+      } else if (!ts && (m = s.match(new RegExp("^(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})" + time)))) {
+        ts = build(Number(m[1]), Number(m[2]), Number(m[3]), m[4], m[5], m[6], m[7]);
+      } else if (!ts) {
+        const dotted = s.replace(/([\s,T])(\d{1,2})\.(\d{2})(?:\.(\d{2}))?(?![\d.])/, function (all, p, h, mi, sec) {
+          return p + h + ":" + mi + (sec ? ":" + sec : "");
+        });
+        ts = Date.parse(dotted) || 0;
+      }
+      if (ts > 0) return { ts: ts, hadValidTs: true };
+    }
+    return { ts: Date.now() + (fallbackIndex || 0), hadValidTs: false };
+  }
+
+  async function handleCsvImportFile(event) {
+    const input = event && event.target;
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    try {
+      const rows = parseCsvText(await readTextFromFile(file));
+      if (!rows.length) return alert("The CSV file is empty.");
+      const headers = rows[0].map(normalizeCsvHeader);
+      const col = function (names) { return findCsvColumnIndex(headers, names); };
+      let idCol = col(["membershipid", "memberid", "id", "barcode", "code", "userid", "nomormember", "kode"]);
+      const hasHeader = idCol !== -1;
+      if (!hasHeader) idCol = 0;
+      const none = function () { return -1; };
+      const find = hasHeader ? col : none;
+      const isoCol = find(["isotimestamp", "iso", "isodate"]);
+      const dtCol = find(["datetime", "timestamp", "date", "time", "scannedat", "scantime", "tanggal", "waktu"]);
+      const srcCol = find(["source", "method", "input", "via"]);
+      const statusCol = find(["status", "result", "state"]);
+      const cdCol = find(["cooldowncleared", "cooldown", "override", "cdcleared"]);
+      const keyOf = function (id, ts) { return String(id).toUpperCase() + "|" + Math.floor(ts / 1000); };
+      const existingKeys = new Set(logs.map(function (l) { return keyOf(l.id, l.timestamp); }));
+      let added = 0, skipped = 0, blank = 0, cleared = 0, fallback = 0, outside = 0;
+      let minTs = Infinity, maxTs = -Infinity;
+
+      for (let r = hasHeader ? 1 : 0; r < rows.length; r++) {
+        const get = function (i) { return i < 0 ? "" : String(rows[r][i] || "").trim(); };
+        const id = cleanCsvId(get(idCol));
+        if (!id) { blank++; continue; }
+        const when = parseCsvTimestamp(get(isoCol), get(dtCol), r);
+        const key = keyOf(id, when.ts);
+        if (when.hadValidTs && existingKeys.has(key)) { skipped++; continue; }
+        const entry = {
+          uid: "csv_" + when.ts + "_" + r + "_" + Math.random().toString(36).slice(2, 6),
+          id: id,
+          timestamp: when.ts,
+          source: get(srcCol).replace(/["<>]/g, "") || "CSV Import",
+          isDuplicate: get(statusCol).toUpperCase().indexOf("DUP") !== -1,
+          cooldownCleared: ["yes", "true", "1", "y", "cleared"].indexOf(get(cdCol).toLowerCase()) !== -1,
+          hasPhoto: false
+        };
+        const restoreTs = Math.max(Date.now(), getEntryTombstoneTs(entry) + 1);
+        entry.updatedAt = restoreTs;
+        entry.restoredAt = restoreTs;
+        if (clearStaleTombstonesForEntry(entry)) cleared++;
+        existingKeys.add(key);
+        logs.push(entry);
+        added++;
+        if (!when.hadValidTs) fallback++;
+        if (getLocalDateKey(when.ts) !== selectedDateStr) outside++;
+        minTs = Math.min(minTs, when.ts);
+        maxTs = Math.max(maxTs, when.ts);
+      }
+
+      if (cleared) persistTombstones();
+      const willAutoSync = added > 0 && gistConfig.autoSyncAfterScan && gistConfig.token && gistConfig.gistId;
+      if (added > 0) {
+        logs.sort(function (a, b) { return b.timestamp - a.timestamp; });
+        persistLogs();
+        scheduleAutoGistSyncAfterScan();
+      }
+      alert(
+        "CSV import: " + added + " log(s) imported." +
+        "\nDuplicates skipped: " + skipped +
+        "\nBlank IDs skipped: " + blank +
+        "\nTombstones cleared: " + cleared +
+        "\nUnreadable dates (import time used): " + fallback +
+        (added ? "\nDate range: " + getLocalDateKey(minTs) + " to " + getLocalDateKey(maxTs) : "") +
+        (historyViewMode === "daily" && outside ? "\nTip: switch to Total Log to see entries outside " + selectedDateStr + "." : "") +
+        "\nGist auto-sync: " + (willAutoSync ? "queued." : "not queued.")
+      );
+    } catch (err) {
+      alert("CSV import failed: " + (err && err.message ? err.message : String(err)));
+    } finally {
+      input.value = "";
+    }
   }
 
   function exportCSV() {
