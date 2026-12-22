@@ -3198,9 +3198,17 @@
     logs.sort(function (a, b) { return b.timestamp - a.timestamp; });
     persistLogs();
 
+    const willAutoSync = added > 0 && gistConfig.autoSyncAfterScan && gistConfig.token && gistConfig.gistId;
+    if (added > 0) {
+      scheduleAutoGistSyncAfterScan();
+    }
+
     if (fb) {
       fb.style.color = "#34d399";
-      fb.textContent = "Synced " + added + " new log(s)" + (skipped ? " (" + skipped + " already present skipped)." : ".");
+      fb.textContent =
+        "Synced " + added + " new log(s)" +
+        (skipped ? " (" + skipped + " already present skipped)" : "") +
+        (willAutoSync ? " — Gist auto-sync queued." : ".");
     }
     if (added > 0 && ta) {
       ta.value = "";
@@ -5007,6 +5015,12 @@
       setGistFeedback("Gist sync error: " + (err && err.message ? err.message : String(err)), "#f87171");
     } finally {
       gistSyncInFlight = false;
+      if (gistPendingResync) {
+        gistPendingResync = false;
+        setTimeout(function () {
+          syncWithGitHubGist({ silent: true });
+        }, 300);
+      }
     }
   }
 
