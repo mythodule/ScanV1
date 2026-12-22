@@ -1992,26 +1992,58 @@
     } catch (e) {}
   }
 
+  function getEntryTombstoneTs(item) {
+    if (!item || !deletedTombstones) return 0;
+    const uidKey = item.uid ? "UID:" + String(item.uid) : "";
+    const legacyKey = buildEntryLegacyKey(item);
+    const uidTs = uidKey ? Number(deletedTombstones[uidKey] || 0) : 0;
+    const legacyTs = legacyKey ? Number(deletedTombstones[legacyKey] || 0) : 0;
+    return Math.max(uidTs, legacyTs);
+  }
+
+  function clearStaleTombstonesForEntry(item) {
+    if (!item || !deletedTombstones) return false;
+    const entryModTs = Number(item.restoredAt || item.updatedAt || 0);
+    if (!entryModTs) return false;
+    let cleared = false;
+    const uidKey = item.uid ? "UID:" + String(item.uid) : "";
+    const legacyKey = buildEntryLegacyKey(item);
+    if (uidKey && deletedTombstones[uidKey] && entryModTs > Number(deletedTombstones[uidKey])) {
+      delete deletedTombstones[uidKey];
+      cleared = true;
+    }
+    if (legacyKey && deletedTombstones[legacyKey] && entryModTs > Number(deletedTombstones[legacyKey])) {
+      delete deletedTombstones[legacyKey];
+      cleared = true;
+    }
+    return cleared;
+  }
+
   function recordDeletedEntries(items) {
     const now = Date.now();
     (items || []).forEach(function (item) {
       if (!item) return;
-      if (item.uid) {
-        deletedTombstones["UID:" + String(item.uid)] = now;
-      }
+      const prevUidTs = item.uid ? Number(deletedTombstones["UID:" + String(item.uid)] || 0) : 0;
       const legacy = buildEntryLegacyKey(item);
+      const prevLegacyTs = legacy ? Number(deletedTombstones[legacy] || 0) : 0;
+      const prevModTs = Number(item.restoredAt || item.updatedAt || 0);
+      const delTs = Math.max(now, prevUidTs + 1, prevLegacyTs + 1, prevModTs + 1);
+      if (item.uid) {
+        deletedTombstones["UID:" + String(item.uid)] = delTs;
+      }
       if (legacy) {
-        deletedTombstones[legacy] = now;
+        deletedTombstones[legacy] = delTs;
       }
     });
     persistTombstones();
   }
 
   function isEntryTombstoned(item) {
-    if (!item || !deletedTombstones) return false;
-    const uidKey = item.uid ? "UID:" + String(item.uid) : "";
-    const legacyKey = buildEntryLegacyKey(item);
-    return Boolean((uidKey && deletedTombstones[uidKey]) || (legacyKey && deletedTombstones[legacyKey]));
+    const tombTs = getEntryTombstoneTs(item);
+    if (!tombTs) return false;
+    const entryModTs = Number(item.restoredAt || item.updatedAt || 0);
+    if (entryModTs > tombTs) return false;
+    return true;
   }
 
   function buildLightweightLogsForLocalStorage() {
@@ -3183,17 +3215,32 @@
 
     let added = 0;
     let skipped = 0;
+    let restoredCount = 0;
+    let tombstonesChanged = false;
 
     incoming.forEach(function (entry) {
       const key = entry.id.toUpperCase() + "|" + Math.floor(entry.timestamp / 1000);
       if (existingKeys.has(key)) {
         skipped++;
       } else {
+        // Explicit re-import must outrank any earlier deletion tombstone (local or remote Gist)
+        const existingTombTs = getEntryTombstoneTs(entry);
+        const restoreTs = Math.max(Date.now(), existingTombTs + 1);
+        entry.updatedAt = restoreTs;
+        entry.restoredAt = restoreTs;
+        if (clearStaleTombstonesForEntry(entry)) {
+          restoredCount++;
+          tombstonesChanged = true;
+        }
         existingKeys.add(key);
         logs.push(entry);
         added++;
       }
     });
+
+    if (tombstonesChanged) {
+      persistTombstones();
+    }
 
     logs.sort(function (a, b) { return b.timestamp - a.timestamp; });
     persistLogs();
@@ -3207,6 +3254,7 @@
       fb.style.color = "#34d399";
       fb.textContent =
         "Synced " + added + " new log(s)" +
+        (restoredCount ? " (" + restoredCount + " tombstone cleared)" : "") +
         (skipped ? " (" + skipped + " already present skipped)" : "") +
         (willAutoSync ? " — Gist auto-sync queued." : ".");
     }
@@ -4764,7 +4812,7 @@
 
   function sanitizeLogsForGist(sourceLogs) {
     return (sourceLogs || []).map(function (item) {
-      return {
+      const clean = {
         uid: item.uid,
         id: String(item.id || "").toUpperCase(),
         timestamp: Number(item.timestamp || Date.now()),
@@ -4772,6 +4820,9 @@
         isDuplicate: !!item.isDuplicate,
         cooldownCleared: !!item.cooldownCleared
       };
+      if (item.updatedAt) clean.updatedAt = Number(item.updatedAt);
+      if (item.restoredAt) clean.restoredAt = Number(item.restoredAt);
+      return clean;
     });
   }
 
@@ -4868,10 +4919,17 @@
   function mergeLogsWithRemote(remoteItems, remoteTombstones) {
     mergeRemoteTombstones(remoteTombstones);
 
-    // Remove any local entries that were marked deleted in tombstones
+    let clearedTombstonesCount = 0;
+    let tombstonesChanged = false;
+
+    // Remove any local entries that were marked deleted AFTER their last restore/update
     const beforeLen = logs.length;
     const purgedUids = [];
     logs = logs.filter(function (localItem) {
+      if (clearStaleTombstonesForEntry(localItem)) {
+        clearedTombstonesCount++;
+        tombstonesChanged = true;
+      }
       if (isEntryTombstoned(localItem)) {
         if (localItem.uid) purgedUids.push(localItem.uid);
         return false;
@@ -4903,6 +4961,14 @@
         isDuplicate: !!rem.isDuplicate,
         cooldownCleared: !!rem.cooldownCleared
       };
+      if (rem.updatedAt) cleanRem.updatedAt = Number(rem.updatedAt);
+      if (rem.restoredAt) cleanRem.restoredAt = Number(rem.restoredAt);
+
+      // Clear any stale tombstone if the remote entry was explicitly restored/updated more recently
+      if (clearStaleTombstonesForEntry(cleanRem)) {
+        clearedTombstonesCount++;
+        tombstonesChanged = true;
+      }
 
       // Do not re-add entries that were deleted locally or on another synced device
       if (isEntryTombstoned(cleanRem)) {
@@ -4917,15 +4983,31 @@
         addedCount++;
       } else {
         const existing = byKey.get(k);
-        if (existing && cleanRem.cooldownCleared && !existing.cooldownCleared) {
-          existing.cooldownCleared = true;
-          existing.isDuplicate = false;
+        if (existing) {
+          if (cleanRem.cooldownCleared && !existing.cooldownCleared) {
+            existing.cooldownCleared = true;
+            existing.isDuplicate = false;
+          }
+          if (cleanRem.restoredAt && Number(cleanRem.restoredAt) > Number(existing.restoredAt || 0)) {
+            existing.restoredAt = Number(cleanRem.restoredAt);
+          }
+          if (cleanRem.updatedAt && Number(cleanRem.updatedAt) > Number(existing.updatedAt || 0)) {
+            existing.updatedAt = Number(cleanRem.updatedAt);
+          }
         }
       }
     });
 
+    if (tombstonesChanged) {
+      persistTombstones();
+    }
+
     logs.sort(function (a, b) { return b.timestamp - a.timestamp; });
-    return { addedCount: addedCount, purgedLocalCount: purgedLocalCount };
+    return {
+      addedCount: addedCount,
+      purgedLocalCount: purgedLocalCount,
+      clearedTombstonesCount: clearedTombstonesCount
+    };
   }
 
   async function syncWithGitHubGist(options) {
@@ -4979,6 +5061,7 @@
 
       const mergeResult = mergeLogsWithRemote(remoteLogs, remoteTombstones);
       const importedCount = mergeResult.addedCount;
+      const restoredCount = mergeResult.clearedTombstonesCount || 0;
       const mergedClean = sanitizeLogsForGist(logs);
 
       const patchPayload = { files: {} };
@@ -5007,7 +5090,9 @@
       persistLogs();
       updateGistStatusBadge("Synced", "#34d399");
       setGistFeedback(
-        "Sync complete: +" + importedCount + " new from Gist, " + mergedClean.length + " total saved (" + formatDateTime(gistConfig.lastSyncedAt) + ").",
+        "Sync complete: +" + importedCount + " new from Gist" +
+        (restoredCount ? ", " + restoredCount + " restored" : "") +
+        ", " + mergedClean.length + " total saved (" + formatDateTime(gistConfig.lastSyncedAt) + ").",
         "#34d399"
       );
     } catch (err) {
